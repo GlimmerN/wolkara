@@ -1,0 +1,33 @@
+
+name: Build Wolkara IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build Wolkara External JIT
+        run: |
+          bash tools/package_external_jit_ipa.sh Wolkara-StikDebug-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Wolkara-IPA
+          path: Wolkara-StikDebug-unsigned.ipa
+
+      - name: Upload Build Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Build-Logs
+          path: logs/
