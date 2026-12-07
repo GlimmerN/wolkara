@@ -15,14 +15,87 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Prepare Public Root Certificates
+        run: |
+          curl -fsSL https://curl.se/ca/cacert.pem \
+            -o "$RUNNER_TEMP/cacert.pem"
+
+          python3 - <<'PY'
+          import base64
+          import plistlib
+          import re
+          import os
+          from pathlib import Path
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          pem = (temp / "cacert.pem").read_text()
+
+          blocks = re.findall(
+              r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----",
+              pem, re.S
+          )
+
+          certs = [
+              base64.b64decode("".join(b.split()), validate=True)
+              for b in blocks
+          ]
+
+          assert 1 <= len(certs) <= 1024
+          assert all(64 <= len(c) <= 65536 and c[0] == 48 for c in certs)
+          assert len(set(certs)) == len(certs)
+
+          with open(temp / "CompatibilityRootCertificates.plist", "wb") as f:
+              plistlib.dump(certs, f, fmt=plistlib.FMT_BINARY)
+
+          print(f"Packaged {len(certs)} public root certificates")
+          PY
+
+      - name: Patch IPA Packaging
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("tools/package_external_jit_ipa.sh")
+          s = p.read_text()
+
+          marker = 'for library in "$APP"/Frameworks/*.dylib; do'
+
+          assert s.count(marker) == 1
+
+          s = s.replace(
+              marker,
+              'cp "$RUNNER_TEMP/CompatibilityRootCertificates.plist" '
+              '"$APP/CompatibilityRootCertificates.plist"\n\n' + marker
+          )
+
+          p.write_text(s)
+          PY
+
       - name: Build Wolkara External JIT
         run: |
           bash tools/package_external_jit_ipa.sh Wolkara-StikDebug-unsigned.ipa
 
+      - name: Verify Root Certificates
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          import plistlib
+
+          with zipfile.ZipFile("Wolkara-StikDebug-unsigned.ipa") as z:
+              files = [
+                  n for n in z.namelist()
+                  if n.endswith(".app/CompatibilityRootCertificates.plist")
+              ]
+              assert len(files) == 1
+              certs = plistlib.loads(z.read(files[0]))
+              assert len(certs) > 0
+              print(f"Verified {len(certs)} root certificates inside IPA")
+          PY
+
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Wolkara-IPA
+          name: Wolkara-IPA-With-Roots
           path: Wolkara-StikDebug-unsigned.ipa
 
       - name: Upload Build Logs
